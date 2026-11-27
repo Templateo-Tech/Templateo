@@ -5,7 +5,7 @@
 <h1 align="center">Templateo Engine</h1>
 
 <p align="center">
-  <b>真人出镜短视频的 AI 剪辑引擎</b> · 时间线逻辑 / FFmpeg 调度 / AI 剪辑 API / 插件与 Agent 协议<br/>
+  <b>开源的真人出镜短视频的 AI 剪辑引擎</b> · 时间线逻辑 / FFmpeg 调度 / AI 剪辑 API / 插件与 Agent 协议<br/>
   Apache-2.0 开源核心，由 <b>上海模力幻动网络科技有限公司</b> 开源与维护
 </p>
 
