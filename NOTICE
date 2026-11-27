@@ -1,0 +1,19 @@
+Templateo Engine
+Copyright 2026 上海模力幻动网络科技有限公司
+(Shanghai Moli Huandong Network Technology Co., Ltd.)
+
+This product includes software developed by the Templateo project
+(https://github.com/Templateo-Tech/Templateo).
+
+Licensed under the Apache License, Version 2.0.
+
+--------------------------------------------------------------------------------
+第三方组件说明（运行时可选依赖，不随本仓库分发）：
+
+* FFmpeg / imageio-ffmpeg   —— LGPL/GPL（以 imageio-ffmpeg 发布的构建为准）
+* color-fx                  —— MIT
+* PyAutoFlip                —— 以 PyPI 发布的许可证为准
+* FireRedASR / IndexTTS2    —— 以各自上游仓库许可证为准（部署时自行获取）
+* FastAPI / SQLAlchemy / Pydantic 等 —— 各自许可证
+
+本仓库不包含任何内置 API 密钥；使用者需自带（BYO）大模型/云服务密钥。

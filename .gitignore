@@ -1,0 +1,16 @@
+# Templateo Engine
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.env
+data/
+*.log
+.pytest_cache/
+.DS_Store
+Thumbs.db
+# 本地模型权重（部署时获取，不入库）
+vendor/

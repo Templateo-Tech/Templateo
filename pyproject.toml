@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "templateo-engine"
+version = "0.1.0"
+description = "Templateo Engine —— 真人出镜短视频 AI 剪辑引擎（时间线逻辑 / FFmpeg 调度 / AI 剪辑 API / 插件与 Agent 协议）"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "上海模力幻动网络科技有限公司 (Shanghai Moli Huandong Network Technology Co., Ltd.)" }]
+keywords = ["video", "editing", "ffmpeg", "short-video", "agent", "timeline"]
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.9",
+    "httpx>=0.28",
+    "sqlalchemy>=2.0",
+    "imageio-ffmpeg>=0.5",
+    "python-multipart>=0.0.12",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg2-binary>=2.9"]
+redis = ["redis>=5.0"]
+quality = ["color-fx>=0.1.2", "pyautoflip>=0.2"]
+dev = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/Templateo-Tech/Templateo"
+Issues = "https://github.com/Templateo-Tech/Templateo/issues"
+
+[tool.setuptools.packages.find]
+include = ["templateo_engine*"]
