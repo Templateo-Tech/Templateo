@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "templateo-engine"
-version = "0.1.0"
+version = "0.1.1"
 description = "Templateo Engine —— 真人出镜短视频 AI 剪辑引擎（时间线逻辑 / FFmpeg 调度 / AI 剪辑 API / 插件与 Agent 协议）"
 readme = "README.md"
 license = { text = "Apache-2.0" }
