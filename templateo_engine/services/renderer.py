@@ -15,7 +15,8 @@ Pipeline
 from __future__ import annotations
 
 import os
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 from pathlib import Path
 
 from templateo_engine.config import RENDER_DIR, SUBS_DIR, THUMB_DIR
@@ -74,10 +75,17 @@ def _motion_filter(motion: str, w: int, h: int, duration: float, fps: int) -> st
     return f"{base},zoompan=z='{z}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d={frames}:s={w}x{h}:fps={fps},format=yuv420p"
 
 
-def _video_fit_filter(w: int, h: int, duration: float, fps: int) -> str:
-    return (f"scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},fps={fps},trim=duration={duration},setpts=PTS-STARTPTS,"
-            f"format=yuv420p")
+def _video_fit_filter(w: int, h: int, duration: float, fps: int,
+                      src_in: float = 0.0, src_out: float | None = None) -> str:
+    parts = [f"scale={w}:{h}:force_original_aspect_ratio=increase", f"crop={w}:{h}"]
+    # 时间线指令的裁剪点：从素材 src_in 起取（src_out 可选上界）
+    if src_in and src_in > 0:
+        parts.append(f"trim=start={src_in:.3f}")
+    if src_out and src_out > 0:
+        parts.append(f"trim=end={src_out:.3f}")
+    parts += [f"fps={fps}", f"trim=duration={duration}",
+              "setpts=PTS-STARTPTS", "format=yuv420p"]
+    return ",".join(parts)
 
 
 def _render_shot_clip(shot: dict, asset_path: str, kind: str, w: int, h: int,
@@ -89,7 +97,16 @@ def _render_shot_clip(shot: dict, asset_path: str, kind: str, w: int, h: int,
         args = ["-y", "-loop", "1", "-i", asset_path, "-t", f"{duration:.3f}",
                 "-vf", vf, *_enc(out_path)]
     else:
-        vf = _video_fit_filter(w, h, duration, fps)
+        try:
+            src_in = float(shot.get("src_in") or 0)
+        except (TypeError, ValueError):
+            src_in = 0.0
+        src_out = shot.get("src_out")
+        try:
+            src_out = float(src_out) if src_out is not None else None
+        except (TypeError, ValueError):
+            src_out = None
+        vf = _video_fit_filter(w, h, duration, fps, src_in=src_in, src_out=src_out)
         args = ["-y", "-i", asset_path, "-t", f"{duration:.3f}",
                 "-vf", vf, *_enc(out_path)]
     code, log = ff.run(args)
@@ -428,4 +445,4 @@ def render(storyboard: dict, asset_paths: dict[str, tuple[str, str]],
             },
         }
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        purge_dir(work)
