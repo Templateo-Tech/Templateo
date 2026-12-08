@@ -13,6 +13,31 @@ import re
 from templateo_engine.config import STRICT_UPLOAD_ONLY
 from templateo_engine.services import effects
 
+# 短视频默认风格矩阵（产品定位：抖音/视频号/小红书，不是电影）
+SHORT_VIDEO_STYLE = {
+    "recipe": "vlog_light",
+    "rhythm": "accelerando",
+    "camera": "pan_mix",
+    "transition": "dynamic",
+    "grade": "warm",
+    "subtitle": "impact",
+}
+# 电影向配方：plan 建分镜时不继承（避免「像电影不像短视频」）
+_FILM_RECIPES = {"cinema_story", "docu", "premium_quiet"}
+# 电影向矩阵值（旧配方改名后残留的混搭值也要抓）
+_FILM_VALUES = {
+    "rhythm": {"slow_burn", "one_shot"},
+    "grade": {"film", "noir", "mono"},
+    "transition": {"cinematic", "vintage"},
+    "subtitle": {"cinema"},
+}
+
+
+def _is_film_style(raw: dict) -> bool:
+    if (raw.get("recipe") or "") in _FILM_RECIPES:
+        return True
+    return any(raw.get(dim) in vals for dim, vals in _FILM_VALUES.items())
+
 MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "static"]
 MOTION_CN = {"zoom_in": "推近", "zoom_out": "拉远", "pan_left": "左移",
              "pan_right": "右移", "static": "静止"}
@@ -125,6 +150,215 @@ def rule_storyboard(project, images: list, audios: list, music=None,
         "route_summary": [],
     }
     return apply_style(board, st)["board"] if style else board
+
+
+def _edl_entry(entry, idx: int, images: list, default: dict) -> tuple[dict, str]:
+    """校验并补全一条时间线指令（LLM 的剪辑决策 → 可执行镜头）。
+
+    决策字段：asset_id?/duration/motion?/transition?/text?/src_in?/src_out?
+    缺省字段用节奏默认值兜底；非法值直接报错（不让错误决策流进渲染）。
+    """
+    if not isinstance(entry, dict):
+        raise ValueError(f"edl[{idx}] 必须是对象")
+    asset_id = str(entry.get("asset_id") or "").strip()
+    if asset_id:
+        asset = next((im for im in images if getattr(im, "id", None) == asset_id), None)
+        if asset is None:
+            raise ValueError(f"edl[{idx}].asset_id={asset_id} 不在项目素材中")
+    else:
+        asset = images[idx % len(images)]
+    try:
+        dur = float(entry.get("duration"))
+    except (TypeError, ValueError):
+        dur = 0.0
+    if dur <= 0:
+        raise ValueError(f"edl[{idx}].duration 必须为正数")
+    dur = round(min(dur, 60.0), 2)
+    motion = str(entry.get("motion") or "").strip() or default["motion"]
+    if motion not in MOTIONS:
+        raise ValueError(f"edl[{idx}].motion 不合法: {motion}（可选 {MOTIONS}）")
+    trans = effects.normalize_transition(entry.get("transition") or default["transition"])
+    text = str(entry.get("text") or "").strip()
+    shot = {"id": f"sh_{idx + 1}", "type": "broll", "asset_id": asset.id,
+            "duration": dur, "motion": motion, "transition": trans, "text": text}
+    # 视频素材裁剪点（图片忽略）：从现有素材的 src_in 起取
+    for key in ("src_in", "src_out"):
+        raw = entry.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"edl[{idx}].{key} 不合法: {raw}")
+        if v < 0 or (key == "src_out" and v <= 0):
+            raise ValueError(f"edl[{idx}].{key} 不合法: {raw}")
+        shot[key] = round(v, 2)
+    return shot, text
+
+
+def _build_from_edl(project, images: list, music, edl: list, st: dict,
+                    ratio: str, w: int, h: int) -> dict:
+    """按时间线指令（EDL）确定性建分镜——LLM 只产决策，这里只做执行/校验。"""
+    if not isinstance(edl, list) or not edl:
+        raise ValueError("edl 必须是非空数组")
+    if not images:
+        raise ValueError("项目没有画面素材，无法执行时间线指令")
+    defaults = _shot_plan(len(edl), None)
+    shots, subs = [], []
+    t0 = 0.0
+    for i, entry in enumerate(edl):
+        shot, text = _edl_entry(entry, i, images, defaults[i])
+        shots.append(shot)
+        if text:
+            subs.append({"start": round(t0, 2),
+                         "end": round(t0 + shot["duration"], 2), "text": text})
+        t0 += shot["duration"]
+    return {
+        "title": project.title, "logline": project.brief,
+        "ratio": ratio, "width": w, "height": h, "fps": project.fps,
+        "music": {"asset_id": music.id if music else None, "volume": 0.18},
+        "subtitles": {"enabled": bool(subs), "source": "script",
+                      "style": {"preset": (effects.mode_option("subtitle", st["subtitle"]).get("preset")
+                                           or "impact")},
+                      "segments": subs},
+        "style": st,
+        "shots": shots,
+        "source": "edl",
+        "route_summary": [],
+    }
+
+
+def build_planned_shots(project, images: list, audios: list, music=None,
+                        plan: dict | None = None, style: dict | None = None,
+                        subtitle_preset: str | None = None) -> dict:
+    """按计划（镜头数/总时长/逐镜文案）**真实生成分镜**——团队执行层落地产物。
+
+    * 图片循环复用填满 shot_count（同素材再用时换运镜，降低重复感）；
+    * 有音乐优先按节拍网格定每镜时长，再整体缩放到 total_duration；
+    * texts 顺序对应镜头，写入 shot.text 并生成字幕轨；
+    * plan.edl 给出时间线指令时按逐镜决策执行（LLM=编排大脑，这里=确定性执行）；
+    * 无画面素材时如实返回 notice（不造假分镜）。
+    """
+    plan = plan or {}
+    ratio = project.ratio or "9:16"
+    w, h = RATIOS.get(ratio, (1080, 1920))
+    # 产品定位是短视频：未显式给风格、或风格是电影向配方时 → 整体换短视频矩阵
+    # （电影配方的 rhythm/grade/… 是成套的电影观感，不能只换 recipe 名残留混搭）
+    raw_style = style or {}
+    if (not style) or _is_film_style(raw_style):
+        raw_style = dict(SHORT_VIDEO_STYLE)
+    st = effects.normalize_style(raw_style)
+    # 短视频字幕：显式 preset 优先（默认 impact 大字），覆盖配方里的电影小字
+    st["subtitle"] = subtitle_preset or "impact"
+
+    # 时间线指令（EDL）：LLM 的剪辑决策 → 确定性执行，逐镜字段说了算
+    if plan.get("edl") is not None:
+        return _build_from_edl(project, images, music, plan.get("edl"), st, ratio, w, h)
+
+    if not images:
+        return {
+            "title": project.title, "logline": project.brief,
+            "ratio": ratio, "width": w, "height": h, "fps": project.fps,
+            "music": {"asset_id": None, "volume": 0.18},
+            "subtitles": {"enabled": False, "source": "script", "style": {}, "segments": []},
+            "style": st, "shots": [], "source": "plan", "route_summary": [],
+            "notice": "尚未上传画面素材，无法生成分镜。",
+        }
+
+    try:
+        n = int(plan.get("shot_count") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    n = n or max(len(images) * 2, 8)
+    n = max(2, min(n, 200))
+
+    try:
+        total = float(plan.get("total_duration") or 0)
+    except (TypeError, ValueError):
+        total = 0.0
+    total = total or n * 3.0
+
+    texts = [str(x).strip() for x in (plan.get("texts") or []) if str(x).strip()]
+
+    music_path = None
+    if music is not None:
+        try:
+            from templateo_engine.storage import path_of
+            music_path = path_of(music.stored_name)
+        except Exception:  # noqa: BLE001
+            music_path = None
+
+    items = _shot_plan(n, music_path)
+    # 按总时长整体缩放（节拍网格相对起伏保留）
+    s = sum(i["duration"] for i in items) or 1.0
+    for it in items:
+        it["duration"] = round(max(0.6, it["duration"] * total / s), 2)
+    drift = round(total - sum(i["duration"] for i in items), 2)
+    if abs(drift) >= 0.05:
+        mid = items[len(items) // 2]
+        mid["duration"] = round(max(0.6, mid["duration"] + drift), 2)
+
+    shots, subs = [], []
+    t0 = 0.0
+    for i in range(n):
+        asset = images[i % len(images)]
+        it = items[i]
+        # 同素材复用时换运镜/转场，避免「同一张出现 4 次」的重复感
+        if i < len(images):
+            motion = it["motion"]
+        else:
+            motion = MOTIONS[(i // len(images)) % len(MOTIONS)]
+        text = texts[i] if i < len(texts) else ""
+        shots.append({
+            "id": f"sh_{i+1}",
+            "type": "broll",
+            "asset_id": asset.id,
+            "duration": it["duration"],
+            "motion": motion,
+            "transition": it["transition"],
+            "text": text,
+        })
+        if text:
+            subs.append({"start": round(t0, 2),
+                         "end": round(t0 + it["duration"], 2), "text": text})
+        t0 += it["duration"]
+
+    board = {
+        "title": project.title,
+        "logline": project.brief,
+        "ratio": ratio, "width": w, "height": h, "fps": project.fps,
+        "music": {"asset_id": music.id if music else None, "volume": 0.18},
+        "subtitles": {"enabled": bool(subs), "source": "script",
+                      "style": {"preset": (effects.mode_option("subtitle", st["subtitle"]).get("preset")
+                                           or "impact")},
+                      "segments": subs},
+        "style": st,
+        "shots": shots,
+        "source": "plan",
+        "route_summary": [],
+    }
+    if style:
+        board = apply_style(board, st)["board"]
+        # apply_style 的节奏矩阵会重排每镜时长——计划显式指定了总时长时强制回正
+        got = sum(float(s.get("duration") or 0) for s in board.get("shots") or [])
+        if total > 0 and got > 0 and abs(got - total) > 0.5:
+            k = total / got
+            t0 = 0.0
+            new_subs = []
+            for s in board["shots"]:
+                s["duration"] = round(max(0.6, float(s["duration"]) * k), 2)
+                if s.get("text"):
+                    new_subs.append({"start": round(t0, 2),
+                                     "end": round(t0 + s["duration"], 2),
+                                     "text": s["text"]})
+                t0 += s["duration"]
+            drift = round(total - t0, 2)
+            if abs(drift) >= 0.05 and board["shots"]:
+                mid = board["shots"][len(board["shots"]) // 2]
+                mid["duration"] = round(max(0.6, mid["duration"] + drift), 2)
+            board.setdefault("subtitles", {})["segments"] = new_subs
+            board["subtitles"]["enabled"] = bool(new_subs)
+    return board
 
 
 # --------------------------------------------------------------------------- #
