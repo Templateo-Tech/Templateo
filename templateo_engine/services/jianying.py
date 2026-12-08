@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 import subprocess
 import unicodedata
 import zipfile
@@ -38,7 +39,7 @@ def _prune_exports(keep: int = _EXPORT_KEEP) -> None:
         zips = sorted((p for p in EXPORT_DIR.iterdir() if p.suffix == ".zip"),
                       key=by_mtime, reverse=True)
         for stale in dirs[keep:]:
-            shutil.rmtree(stale, ignore_errors=True)
+            purge_dir(stale)
         for stale in zips[keep:]:
             try:
                 stale.unlink(missing_ok=True)
@@ -204,7 +205,7 @@ def export(name: str, plate_path: str, shots: list[dict], subtitles: dict,
     safe = "".join(c for c in (name or "templateo") if c not in r'\/:*?"<>|').strip() or "templateo"
     bundle_dir = EXPORT_DIR / safe
     if bundle_dir.exists():
-        shutil.rmtree(bundle_dir, ignore_errors=True)
+        purge_dir(bundle_dir)
     bundle_dir.mkdir(parents=True, exist_ok=True)
 
     # pyJianYingDraft 在 <folder>/<draft_name>/ 下写 draft_content.json
@@ -407,6 +408,6 @@ def install(draft_dir: str, name: str, draft_root: str | None = None) -> dict:
             pass
 
     if old:
-        shutil.rmtree(old, ignore_errors=True)
+        purge_dir(old)
     return {"ok": True, "installed_to": str(target),
             "note": "打开剪映即可在草稿列表看到；没刷新的话进出一个旧草稿或重启剪映。"}

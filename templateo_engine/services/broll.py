@@ -54,6 +54,7 @@ def generate(db: Session, board: dict, assets_meta: list[dict]) -> dict:
                      f"文案={s.get('text') or '（无）'} 当前素材={s.get('asset_id')}")
 
     res = llm.call_chat(db, system_prompt=_SYSTEM, user_prompt="\n".join(lines),
+                        tenant_id=getattr(project, "tenant_id", None),
                         max_tokens=1600, temperature=0.5)
     if not res.get("ok"):
         return {"ok": False, "reason": res.get("reason")}

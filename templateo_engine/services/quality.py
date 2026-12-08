@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 import tempfile
 import uuid
 from pathlib import Path
@@ -329,7 +330,7 @@ def stabilize(src: str | Path, dest: str | Path, *, shakiness: int = 5,
         return {"ok": True, "engine": "libvidstab",
                 "shakiness": shakiness, "smoothing": smoothing, "zoom": zoom}
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        purge_dir(tmp)
 
 
 # --------------------------------------------------------------------------- #
@@ -365,4 +366,4 @@ def enhance(src: str | Path, dest: str | Path, *, ops: list[str] | None = None,
         shutil.copyfile(cur, str(dest))
         return {"ok": True, "steps": steps, "output": str(dest)}
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        purge_dir(tmp)

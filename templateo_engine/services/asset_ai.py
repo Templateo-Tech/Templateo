@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 from templateo_engine.services import ffmpeg as ff
+from templateo_engine.services.fsutil import purge_dir
 
 log = logging.getLogger(__name__)
 
@@ -56,13 +57,12 @@ def _frame_data_urls(video: str, max_frames: int = 3) -> list[str]:
                 b = base64.b64encode(fp.read_bytes()).decode()
                 out.append(f"data:image/jpeg;base64,{b}")
     finally:
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
+        purge_dir(tmp)
     return out
 
 
 def understand(db, asset_path: str, *, kind: str = "video",
-               filename: str = "") -> dict:
+               filename: str = "", tenant_id: str | None = None) -> dict:
     """分析一个素材文件，返回 {ok, meta} 或 {ok:False, reason}。"""
     from templateo_engine.services import llm as llm_svc
 
@@ -77,7 +77,8 @@ def understand(db, asset_path: str, *, kind: str = "video",
 
     user = f"素材文件名：{filename or Path(asset_path).name}；类型：{kind}。请分析。"
     res = llm_svc.call_chat(db, system_prompt=ANALYZE_PROMPT, user_prompt=user,
-                            images=frames, max_tokens=600, temperature=0.3)
+                            images=frames, max_tokens=600, temperature=0.3,
+                            tenant_id=tenant_id)
     if not res.get("ok"):
         return {"ok": False, "reason": res.get("reason", "LLM 调用失败")}
 

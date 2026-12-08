@@ -19,9 +19,6 @@ import httpx
 from templateo_engine.config import (
     DEFAULT_ARK_BASE_URL,
     DEFAULT_SEEDANCE_MODEL,
-    DEFAULT_TTS_CLUSTER,
-    DEFAULT_TTS_ENDPOINT,
-    DEFAULT_TTS_VOICE,
     STRICT_UPLOAD_ONLY,
 )
 
@@ -36,8 +33,6 @@ def resolve(db) -> dict:
 
     from templateo_engine.config import (
         DEFAULT_ARK_API_KEY,
-        DEFAULT_TTS_APPID,
-        DEFAULT_TTS_TOKEN,
         DEFAULT_KLING_API_KEY,
         DEFAULT_RUNWAY_API_KEY,
         DEFAULT_SEEDREAM_MODEL,
@@ -48,11 +43,6 @@ def resolve(db) -> dict:
         "ark_base_url": rows.get("ark_base_url") or DEFAULT_ARK_BASE_URL,
         "seedance_model": rows.get("seedance_model") or DEFAULT_SEEDANCE_MODEL,
         "seedream_model": rows.get("seedream_model") or DEFAULT_SEEDREAM_MODEL,
-        "tts_endpoint": rows.get("tts_endpoint") or DEFAULT_TTS_ENDPOINT,
-        "tts_appid": rows.get("tts_appid") or DEFAULT_TTS_APPID,
-        "tts_token": rows.get("tts_token") or DEFAULT_TTS_TOKEN,
-        "tts_cluster": rows.get("tts_cluster") or DEFAULT_TTS_CLUSTER,
-        "tts_voice": rows.get("tts_voice") or DEFAULT_TTS_VOICE,
         "kling_api_key": rows.get("kling_api_key") or DEFAULT_KLING_API_KEY,
         "runway_api_key": rows.get("runway_api_key") or DEFAULT_RUNWAY_API_KEY,
     }
@@ -60,6 +50,11 @@ def resolve(db) -> dict:
 
 def status(db) -> dict:
     cfg = resolve(db)
+    try:
+        from templateo_engine.services import tts_providers
+        tts_state = tts_providers.status()
+    except Exception:  # noqa: BLE001
+        tts_state = {"available": False, "hint": "TTS 探测失败"}
     return {
         "seedance": {
             "configured": bool(cfg["ark_api_key"]),
@@ -67,11 +62,8 @@ def status(db) -> dict:
             "mode": "image-to-video (仅基于上传首帧)",
             "base_url": cfg["ark_base_url"],
         },
-        "seed_audio": {
-            "configured": bool(cfg["tts_appid"] and cfg["tts_token"]),
-            "voice": cfg["tts_voice"],
-            "endpoint": cfg["tts_endpoint"],
-        },
+        # SeedAudio 已移除；TTS 全免费链（IndexTTS2 / edge-tts）
+        "tts": tts_state,
         "kling": {"configured": bool(cfg["kling_api_key"])},
         "runway": {"configured": bool(cfg["runway_api_key"])},
         "strict_upload_only": STRICT_UPLOAD_ONLY,
@@ -151,35 +143,5 @@ def poll_seedance_task(db, task_id: str) -> dict:
     return {"available": True, "status": status, "video_url": url, "raw": data}
 
 
-# --------------------------------------------------------------------------- #
-# Seed-Audio / Volcengine TTS (人物配音)
-# --------------------------------------------------------------------------- #
-def synthesize_speech(db, text: str, voice_type: str | None, speed: float,
-                      out_path: str) -> dict:
-    cfg = resolve(db)
-    if not (cfg["tts_appid"] and cfg["tts_token"]):
-        return {"available": False, "reason": "未配置 Seed-Audio（appid/token），配音不可用"}
-
-    voice = voice_type or cfg["tts_voice"]
-    payload = {
-        "app": {"appid": cfg["tts_appid"], "token": cfg["tts_token"], "cluster": cfg["tts_cluster"]},
-        "user": {"uid": "templateo"},
-        "audio": {"voice_type": voice, "encoding": "mp3", "speed_ratio": speed},
-        "request": {"reqid": uuid.uuid4().hex, "text": text, "operation": "query"},
-    }
-    headers = {"Authorization": f"Bearer; {cfg['tts_token']}", "Content-Type": "application/json"}
-    with httpx.Client(timeout=60) as c:
-        r = c.post(cfg["tts_endpoint"], headers=headers, json=payload)
-    if r.status_code >= 300:
-        return {"available": False, "reason": f"TTS HTTP {r.status_code}: {r.text[:300]}"}
-
-    data = r.json()
-    # Volcengine returns code 3000 on success with base64 audio in `data`.
-    code = data.get("code")
-    if code not in (3000, 0, None):
-        return {"available": False, "reason": f"TTS 返回错误 code={code} msg={data.get('message')}"}
-    audio_b64 = data.get("data")
-    if not audio_b64:
-        return {"available": False, "reason": "TTS 未返回音频数据"}
-    Path(out_path).write_bytes(base64.b64decode(audio_b64))
-    return {"available": True, "path": out_path}
+# SeedAudio（火山语音 TTS）已完全移除：属需购买的商业 API。
+# 免费替代见 services/tts_providers.py（IndexTTS2 本地 / edge-tts 免费神经语音）。

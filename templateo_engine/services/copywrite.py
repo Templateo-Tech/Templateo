@@ -61,6 +61,7 @@ def generate(db: Session, board: dict, brief: str = "", title: str = "") -> dict
         lines.append(f"  [{i}] {effects.shot_duration(s.get('duration')):.1f}s（{role_hint}）"
                      f"{('｜已有文案：' + str(s.get('text'))[:20]) if s.get('text') else ''}")
     res = llm.call_chat(db, system_prompt=_SYSTEM, user_prompt="\n".join(lines),
+                        tenant_id=getattr(project, "tenant_id", None),
                         max_tokens=1200, temperature=0.8)
     if not res.get("ok"):
         return {"ok": False, "reason": res.get("reason")}

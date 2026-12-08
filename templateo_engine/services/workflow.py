@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import datetime as dt
 from datetime import timezone
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 import uuid
 from pathlib import Path
 
@@ -242,7 +243,7 @@ def _run_auto_shots(job_id: str, project_id: str, asset_id: str, params: dict) -
                                 "start": s["start"], "end": s["end"],
                                 "duration": s["duration"]})
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            purge_dir(work)
 
         if not created:
             raise RuntimeError("片段切分全部失败")
@@ -392,7 +393,7 @@ def _run_rough_cut(job_id: str, project_id: str, asset_id: str, params: dict) ->
                 f"{Path(asset.filename).stem}_粗剪.mp4",
                 kind="video", origin="roughcut")
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            purge_dir(work)
 
         board = board_of(project)
         board["roughcut"] = {

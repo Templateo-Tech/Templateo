@@ -35,6 +35,8 @@ from templateo_engine.config import (
     LLM_API_KEY_2,
     LLM_MODEL_2,
     LLM_FAILOVER_AFTER,
+    LLM_API_KEY_GEMINI,
+    LLM_MODEL_GEMINI,
 )
 from templateo_engine.models import Setting
 
@@ -46,6 +48,8 @@ DEFAULTS = {
     "llm_base_url_2": LLM_BASE_URL_2,
     "llm_api_key_2": LLM_API_KEY_2,
     "llm_model_2": LLM_MODEL_2,
+    "llm_api_key_gemini": LLM_API_KEY_GEMINI,
+    "llm_model_gemini": LLM_MODEL_GEMINI,
     "llm_temperature": str(LLM_TEMPERATURE),
     "llm_max_tokens": str(LLM_MAX_TOKENS),
 }
@@ -166,6 +170,9 @@ def status(db: Session) -> dict:
         "gateways": [{"id": g["id"], "base_url": g["base_url"], "model": g["model"]}
                      for g in gws],
         "gateway_state": gateway_state(),
+        "gemini": {"configured": bool(c.get("llm_api_key_gemini")),
+                   "model": c.get("llm_model_gemini") or LLM_MODEL_GEMINI,
+                   "note": "同一中转站 Gemini 令牌分组；模型名含 gemini 时自动路由到该密钥"},
         "hint": "" if configured else
         "管理员后台 → 配置 → 文案模型（LLM）填 base_url / api_key / model 后即可用",
     }
@@ -236,13 +243,17 @@ def _extract_json(raw: str) -> dict:
 
 def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
               max_tokens: int = 2000, temperature: float = 0.7,
-              model: str | None = None, images: list[str] | None = None) -> dict:
+              model: str | None = None, images: list[str] | None = None,
+              tenant_id: str | None = None) -> dict:
     """通用聊天接口，供其他服务（如 drama.py / agents.py / review.py）调用。
 
     ``model`` 可按调用方覆盖；``images`` 为 data URL 列表（视觉输入）。
     传输走 **SSE 流式聚合**：网关（WAF）会掐「长时间无字节」的非流式长连接，
     流式持续有数据、实测稳定得多；再配粘性降级与重试。
     **双网关热备**：主网关连续失败达阈值自动切备网关，成功后回切。
+    **Gemini 渠道**：模型名含 gemini 时自动换用 Gemini 令牌（同一中转站）。
+    **积分计费**（P5）：传 ``tenant_id`` 时按 token 扣积分（调用前余额预检，
+    调用后按实际 usage 结算；usage 缺失按文本估算并如实标注）。
     """
     c = cfg(db)
     primary = (model or c["llm_model"]).strip()
@@ -250,14 +261,31 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
     with _STICKY_LOCK:
         chosen = _STICKY_FALLBACK.get(primary, primary)
 
+    # 积分预检：余额耗尽直接拒绝，明确提示
+    if tenant_id:
+        try:
+            from templateo_engine.services import credits as credits_svc
+            pre = credits_svc.check(db, tenant_id)
+            if pre.get("ok") and not pre.get("sufficient"):
+                return {"ok": False, "code": "INSUFFICIENT_CREDITS",
+                        "reason": f"积分不足（余额 {pre.get('balance', 0)}），请升级套餐或等待月度发放"}
+        except Exception:  # noqa: BLE001 — 计费故障不阻断主流程
+            pass
+
     if images:
         user_content: object = [{"type": "text", "text": user_prompt}] + [
             {"type": "image_url", "image_url": {"url": u}} for u in images]
     else:
         user_content = user_prompt
 
-    def _headers(gw: dict) -> dict:
-        return {"Authorization": f"Bearer {gw['api_key']}",
+    def _key_for(gw: dict, m: str) -> str:
+        # Gemini 模型走 Gemini 令牌分组（同一中转站），未配置时回退主令牌
+        if "gemini" in (m or "").lower() and c.get("llm_api_key_gemini"):
+            return c["llm_api_key_gemini"]
+        return gw["api_key"]
+
+    def _headers(gw: dict, m: str) -> dict:
+        return {"Authorization": f"Bearer {_key_for(gw, m)}",
                 "Content-Type": "application/json"}
 
     def _stream_post(gw: dict, m: str) -> dict:
@@ -271,15 +299,17 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         timeout = httpx.Timeout(30.0, read=float(LLM_TIMEOUT))
         with gateway_client(timeout=timeout) as client:
-            with client.stream("POST", url, headers=_headers(gw), json=body) as r:
+            with client.stream("POST", url, headers=_headers(gw, m), json=body) as r:
                 if r.status_code >= 300:
                     return {"status": r.status_code,
                             "detail": r.read().decode("utf-8", "ignore")[:300],
                             "content": ""}
                 acc: list[str] = []
+                usage: dict = {}
                 for line in r.iter_lines():
                     if not line or not line.startswith("data:"):
                         continue
@@ -288,12 +318,15 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
                         break
                     try:
                         j = json.loads(payload)
+                        if j.get("usage"):
+                            usage = j["usage"]
                         delta = ((j.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
                     except json.JSONDecodeError:
                         continue
                     if delta:
                         acc.append(delta)
-                return {"status": 200, "content": "".join(acc), "detail": ""}
+                return {"status": 200, "content": "".join(acc), "detail": "",
+                        "usage": usage}
 
     def _nonstream_post(gw: dict, m: str) -> dict:
         url = (gw["base_url"] or "").rstrip("/") + "/chat/completions"
@@ -307,12 +340,13 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
             "max_tokens": max_tokens,
         }
         with gateway_client(timeout=float(LLM_TIMEOUT)) as client:
-            r = client.post(url, headers=_headers(gw), json=body)
+            r = client.post(url, headers=_headers(gw, m), json=body)
         if r.status_code >= 300:
             return {"status": r.status_code, "detail": r.text[:300], "content": ""}
         data = r.json()
         raw = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
-        return {"status": 200, "content": raw or "", "detail": ""}
+        return {"status": 200, "content": raw or "", "detail": "",
+                "usage": data.get("usage") or {}}
 
     gws = _ordered_gateways(c)
     if not gws:
@@ -357,8 +391,31 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
 
             if res.get("status", 500) < 300:
                 _gw_success(gw["id"])
-                return {"ok": True, "content": res.get("content") or "",
-                        "model": chosen, "gateway": gw["id"]}
+                content = res.get("content") or ""
+                out = {"ok": True, "content": content,
+                       "model": chosen, "gateway": gw["id"]}
+                # 积分结算：按网关返回的 usage 扣除（缺失则估算并标注）
+                if tenant_id:
+                    try:
+                        from templateo_engine.services import credits as credits_svc
+                        usage = res.get("usage") or {}
+                        tokens = int((usage.get("prompt_tokens") or 0)
+                                     + (usage.get("completion_tokens") or 0))
+                        estimated = False
+                        if tokens <= 0:
+                            tokens = max(1, (len(user_prompt) + len(content)) // 2)
+                            estimated = True
+                        cr = credits_svc.consume(db, tenant_id, model=chosen,
+                                                 tokens=tokens,
+                                                 note="estimated" if estimated else "")
+                        if cr.get("ok"):
+                            out["credits"] = {"cost": cr["cost"],
+                                              "balance": cr["balance"],
+                                              "estimated": estimated,
+                                              "insufficient_after": cr.get("insufficient_after")}
+                    except Exception:  # noqa: BLE001 — 计费故障不吞内容
+                        pass
+                return out
 
             # 失败：记熔断计数。本请求内立即试下一个已配置网关（热备语义），
             # 全部失败才报错。网关不可达（transport_dead）时不做模型降级直接切。
@@ -375,7 +432,7 @@ def call_chat(db: Session, *, system_prompt: str, user_prompt: str,
 
 def generate(db: Session, *, topic: str, audience: str = "", duration: float | None = None,
              tone: str = "", extra: str = "", reference: str = "",
-             must_include: str = "") -> dict:
+             must_include: str = "", tenant_id: str | None = None) -> dict:
     c = cfg(db)
     st = status(db)
     if not st["configured"]:
@@ -387,7 +444,8 @@ def generate(db: Session, *, topic: str, audience: str = "", duration: float | N
                         topic=topic, audience=audience, duration=duration, tone=tone,
                         extra=extra, reference=reference, must_include=must_include),
                     max_tokens=int(c.get("llm_max_tokens") or 2000),
-                    temperature=float(c.get("llm_temperature") or 0.7))
+                    temperature=float(c.get("llm_temperature") or 0.7),
+                    tenant_id=tenant_id)
     if not res.get("ok"):
         out = {"ok": False, "reason": res.get("reason", "调用失败"),
                "hint": st["hint"]}

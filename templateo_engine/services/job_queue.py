@@ -108,6 +108,11 @@ def enqueue(group: str, task_name: str, payload: dict | None = None) -> dict:
     if group not in GROUP_LIMITS:
         raise ValueError(f"未知任务组: {group}")
     if task_name not in _TASKS:
+        try:
+            import templateo_engine.services as services.tasks  # noqa: F401  兜底：调用方未导入时懒注册
+        except Exception:  # noqa: BLE001
+            pass
+    if task_name not in _TASKS:
         raise ValueError(f"未注册的任务: {task_name}")
     payload = dict(payload or {})
     job_id = f"tsk_{uuid.uuid4().hex[:12]}"

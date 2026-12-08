@@ -5,6 +5,7 @@ VERDICT: pass / rework + 分条意见（P0/P1/P2）→ 前端播报进指挥台�
 rework 时用户一条指令即可让 Kai 返工（版本回滚也随时可用）。
 """
 from __future__ import annotations
+from templateo_engine.services.fsutil import purge_dir
 
 import base64
 import re
@@ -65,8 +66,7 @@ def _extract_frames(video: str, shots: list[dict]) -> list[str]:
                 out.append(f"data:image/jpeg;base64,{b64}")
         return out
     finally:
-        import shutil
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        purge_dir(tmpdir)
 
 
 def review_render(db: Session, board: dict, video_path: str,
@@ -92,6 +92,7 @@ def review_render(db: Session, board: dict, video_path: str,
             lines.append(f"  · {it.get('level')} {it.get('message', '')[:40]}")
 
     res = llm.call_chat(db, system_prompt=_SYSTEM,
+                        tenant_id=getattr(project, "tenant_id", None),
                         user_prompt="关键帧按时间顺序如下（每张对应一个镜头）。\n" + "\n".join(lines),
                         images=frames, max_tokens=1200, temperature=0.5,
                         model=model)

@@ -23,7 +23,8 @@
 from __future__ import annotations
 
 import datetime as dt
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -147,7 +148,7 @@ def _prune_exports(keep: int = _EXPORT_KEEP) -> None:
         zips = sorted((p for p in PR_EXPORT_DIR.iterdir() if p.suffix == ".zip"),
                       key=by_mtime, reverse=True)
         for stale in dirs[keep:]:
-            shutil.rmtree(stale, ignore_errors=True)
+            purge_dir(stale)
         for stale in zips[keep:]:
             try:
                 stale.unlink(missing_ok=True)
@@ -179,7 +180,7 @@ def export(name: str, storyboard: dict,
     safe = "".join(c for c in (name or "templateo") if c not in r'\/:*?"<>|').strip() or "templateo"
     bundle = PR_EXPORT_DIR / safe
     if bundle.exists():
-        shutil.rmtree(bundle, ignore_errors=True)
+        purge_dir(bundle)
     res_dir = bundle / "Resources"
     res_dir.mkdir(parents=True, exist_ok=True)
 
@@ -276,5 +277,5 @@ def export(name: str, storyboard: dict,
         }
     except Exception:
         # 半成品目录不留垃圾
-        shutil.rmtree(bundle, ignore_errors=True)
+        purge_dir(bundle)
         raise

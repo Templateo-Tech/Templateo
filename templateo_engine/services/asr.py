@@ -22,7 +22,8 @@ import hashlib
 import importlib.util
 import os
 import re
-import shutil
+
+from templateo_engine.services.fsutil import purge_dir
 import subprocess
 import sys
 import tempfile
@@ -401,7 +402,7 @@ def _run_firered(c: dict, wav: str, regions: list[tuple[float, float]],
 
         return [texts.get(f"seg{i:04d}", "") for i in range(len(kept))]
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        purge_dir(work)
 
 
 def _run_http(c: dict, wav: str) -> dict:
